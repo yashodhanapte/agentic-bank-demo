@@ -12,7 +12,7 @@ evals and tests from the first commit.
 |---|---|---|
 | 1 | Reusable `Agent` class with guardrails, offline tests | done |
 | 2 | Fake bank backend and three MCP servers | done |
-| 3 | Three specialist agents (Accounts, Transactions, Service) | planned |
+| 3 | Three specialist agents (Accounts, Transactions, Service) | done |
 | 4 | Coordinator agent and authorisation | planned |
 | 5 | PII redaction, session store, boundary checks | planned |
 | 6 | Trace IDs across agents | planned |
@@ -53,6 +53,30 @@ python demo_m2.py --list                              # no API key needed
 python demo_m2.py "What is the balance of ACC1001?"   # uses the API
 ```
 
+## Milestone 3: three specialist agents
+
+`bank_agents/specialists.py` builds three ordinary `Agent` objects. Each one differs only in
+its name, its system prompt and its tools, which come from exactly one MCP server:
+
+| Agent | Connected to | Tools |
+|---|---|---|
+| `accounts-agent` | accounts server | `get_balance` |
+| `transactions-agent` | transactions server | `get_transactions`, `get_statement` |
+| `service-agent` | service server | `change_address`, `request_chequebook`, `update_kyc` |
+
+Why split them: each model call carries fewer tool descriptions (cheaper, and fewer wrong
+tool choices), and each agent can only do what its own tools allow. A tool name outside an
+agent's own list is refused in code ("Unknown tool."), even if the model asks for it.
+`SpecialistTeam` starts the servers and hands each agent only its own tools.
+
+```powershell
+python demo_m3.py --list                                   # no API key needed
+python demo_m3.py accounts "What is the balance of ACC1001?"
+python demo_m3.py accounts "Order a 25 leaf chequebook for ACC1001"   # wrong door
+```
+
+You still choose the specialist yourself. Milestone 4 adds a coordinator that routes.
+
 ## Quick start (Windows PowerShell)
 
 ```powershell
@@ -75,6 +99,7 @@ bank_agents/
   agent.py          the Agent class (loop, limits, tool execution)
   tools.py          Tool definition and input validation
   mcp_client.py     bridge from async MCP servers into the sync Agent
+  specialists.py    the three specialist agents and SpecialistTeam
   config.py         all limits in one Settings object
   errors.py         specific exception types
   logging_setup.py  logging configuration
@@ -86,9 +111,11 @@ tests/
   test_agent.py     Agent guardrails, with a scripted fake model
   test_mock_bank.py backend logic
   test_mcp.py       real MCP server subprocesses, fake model
+  test_specialists.py  each specialist sees only its own tools
   helpers.py        fake client used by the tests
 demo_m1.py          one agent, one mock tool
 demo_m2.py          the agent using the fake bank through MCP
+demo_m3.py          the three specialists, one at a time
 ```
 
 ## Security notes
