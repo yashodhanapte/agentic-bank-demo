@@ -38,7 +38,10 @@ class AgentResult:
 
 
 class Agent:
-    def __init__(self, name, system_prompt, tools, settings=None, client=None):
+    def __init__(self, name, system_prompt, tools, settings=None, client=None, redactor=None):
+        # redactor: a function text -> (clean_text, {"EMAIL": 1, ...}). Everything that enters
+        # the model's context (the user's message and every tool result) passes through it.
+        self.redactor = redactor
         self.name = name
         self.system_prompt = system_prompt
         self.tools = {tool.name: tool for tool in tools}
@@ -52,6 +55,7 @@ class Agent:
     def run(self, user_message, history=None, run_id=None) -> AgentResult:
         s = self.settings
         run_id = run_id or uuid.uuid4().hex[:8]
+        user_message = self._redact(user_message, run_id, "message")
         messages = list(history or []) + [{"role": "user", "content": user_message}]
         tools_called = []
         tokens_in = tokens_out = 0
@@ -150,6 +154,7 @@ class Agent:
                 content = "The tool failed. Tell the user it is unavailable."
                 is_error = True
 
+        content = self._limit_result(content, run_id, block.name)
         ms = (time.perf_counter() - start) * 1000
         log.info(
             "run=%s agent=%s tool=%s ok=%s ms=%.1f",
@@ -161,6 +166,28 @@ class Agent:
             "content": content,
             "is_error": is_error,
         }
+
+    def _redact(self, text, run_id, where):
+        """Remove personal data before text reaches the model. Logs counts, never values."""
+        if self.redactor is None:
+            return text
+        clean, counts = self.redactor(text)
+        if counts:
+            found = ",".join(f"{kind}={n}" for kind, n in sorted(counts.items()))
+            log.info("run=%s agent=%s redacted %s in %s", run_id, self.name, found, where)
+        return clean
+
+    def _limit_result(self, content, run_id, tool_name):
+        """Tool output is untrusted input too: redact it and cap its size."""
+        content = self._redact(content, run_id, f"result of {tool_name}")
+        limit = self.settings.max_tool_result_chars
+        if len(content) > limit:
+            log.warning(
+                "run=%s agent=%s tool=%s result truncated (%d chars)",
+                run_id, self.name, tool_name, len(content),
+            )
+            content = content[:limit] + " [truncated]"
+        return content
 
     def _execute_with_retry(self, tool, raw_inputs, run_id):
         s = self.settings

@@ -10,6 +10,8 @@ import pytest
 from bank_agents.auth import mock_login
 from bank_agents.config import Settings
 from bank_agents.coordinator import BankAssistant
+from bank_agents.errors import InputRejected
+from bank_agents.session_store import InMemorySessionStore
 from bank_agents.specialists import SpecialistTeam
 from helpers import FakeClient, reply, text, tool_use
 
@@ -166,3 +168,72 @@ def test_the_customer_is_not_asked_about_a_change_they_may_not_make(team):
     r = assistant(team, client, confirm=lambda t: asked.append(t) or True).ask("chequebook")
     assert asked == []
     assert specialist_tool_result(r)["content"].startswith("Not permitted")
+
+
+# ---- Milestone 5: input checks, redaction, session memory ----------------------------
+@pytest.mark.parametrize("bad", ["", "   ", "x" * 1001, "hello\x00"])
+def test_a_bad_message_is_rejected_before_any_model_call(team, bad):
+    client = FakeClient([])
+    with pytest.raises(InputRejected):
+        assistant(team, client).ask(bad)
+    assert client.calls == []  # nothing was sent, so nothing was paid for
+
+
+def test_personal_data_never_reaches_the_model(team):
+    client = FakeClient(routed("accounts", "get_balance", {"account_id": "ACC1001"}))
+    r = assistant(team, client).ask("My card is 4111 1111 1111 1111. Balance of ACC1001?")
+    assert r.redactions == {"CARD": 1}
+    sent = " ".join(str(call["messages"]) for call in client.calls)
+    assert "[CARD]" in sent and "4111" not in sent
+
+
+def test_a_model_that_leaks_the_data_into_a_specialist_question_is_still_redacted(team):
+    # The coordinator's (scripted) model copies the card number into the question it passes on.
+    client = FakeClient([
+        reply([tool_use("c1", "ask_accounts_agent", question="card 4111 1111 1111 1111, balance?")],
+              stop="tool_use"),
+        reply([text("specialist answer")]),
+        reply([text("Done.")]),
+    ])
+    assistant(team, client).ask("balance please")
+    specialist_call = client.calls[1]
+    assert specialist_call["messages"][0]["content"] == "card [CARD], balance?"
+
+
+def test_the_conversation_is_remembered_between_turns_in_redacted_form(team):
+    store = InMemorySessionStore()
+    first = FakeClient([reply([text("Hello Alex.")])])
+    a = BankAssistant(team, mock_login("CUST001"), client=first, store=store, session_id="chat1")
+    a.ask("Hi, my email is alex@example.com")
+    assert store.load("CUST001", "chat1") == [
+        {"role": "user", "content": "Hi, my email is [EMAIL]"},
+        {"role": "assistant", "content": "Hello Alex."},
+    ]
+
+    second = FakeClient([reply([text("You told me your email.")])])
+    b = BankAssistant(team, mock_login("CUST001"), client=second, store=store, session_id="chat1")
+    b.ask("What did I just tell you?")
+    sent = second.calls[0]["messages"]
+    assert [m["content"] for m in sent[:3]] == [
+        "Hi, my email is [EMAIL]", "Hello Alex.", "What did I just tell you?",
+    ]
+    assert len(store.load("CUST001", "chat1")) == 4
+
+
+def test_another_customer_does_not_see_the_conversation(team):
+    store = InMemorySessionStore()
+    one = BankAssistant(team, mock_login("CUST001"), client=FakeClient([reply([text("a")])]),
+                        store=store, session_id="chat1")
+    one.ask("private question")
+    client = FakeClient([reply([text("b")])])
+    two = BankAssistant(team, mock_login("CUST002"), client=client, store=store, session_id="chat1")
+    two.ask("hello")
+    assert client.calls[0]["messages"][0]["content"] == "hello"  # no history from CUST001
+
+
+def test_without_a_store_nothing_is_remembered(team):
+    client = FakeClient([reply([text("a")]), reply([text("b")])])
+    a = assistant(team, client)
+    a.ask("first")
+    a.ask("second")
+    assert client.calls[1]["messages"][0]["content"] == "second"

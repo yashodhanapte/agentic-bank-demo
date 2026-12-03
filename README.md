@@ -14,7 +14,7 @@ evals and tests from the first commit.
 | 2 | Fake bank backend and three MCP servers | done |
 | 3 | Three specialist agents (Accounts, Transactions, Service) | done |
 | 4 | Coordinator agent, authorisation and confirmation | done |
-| 5 | PII redaction, session store, boundary checks | planned |
+| 5 | PII redaction, session store, boundary checks, casebook and drills | done |
 | 6 | Trace IDs across agents | planned |
 | 7 | Eval suite, CLI demo | planned |
 
@@ -112,6 +112,36 @@ python demo_m4.py --as CUST002 "What is the balance of ACC1001?" # not permitted
 python demo_m4.py --chat                                         # a conversation
 ```
 
+## Milestone 5: input checks, redaction and a remembered conversation
+
+```mermaid
+flowchart LR
+    M[Customer message] --> C[Boundary checks]
+    C -->|rejected| X[Fixed-sentence refusal, no model call]
+    C --> R[Redact email, card, SIN, phone]
+    R --> H[Load this customer's history]
+    H --> A[Coordinator and specialists]
+    A --> S[Save the redacted turn]
+```
+
+- **Boundary checks** (`input_checks.py`): text only, not empty, at most 1000 characters, no control
+  characters, invisible formatting characters removed. Bad input never costs a model call.
+- **Redaction** (`pii.py`): emails, card numbers, SINs and phone numbers become `[EMAIL]`, `[CARD]`,
+  and so on, before any model sees them. Applied to the customer's message and to every tool result.
+  Logs record kinds and counts, never values. Pattern matching is a safety net, not a guarantee.
+- **Session store** (`session_store.py`): the conversation (redacted text only, not tool machinery) is
+  kept per customer and session id, last 10 turns. Ids are validated so a name like `../../x` cannot
+  leave the storage folder, and one customer cannot load another's session.
+- **Casebook and drills**: `docs/casebook.md` and `python drills.py all` practise diagnosing
+  failures from the logs.
+
+```powershell
+python demo_m5.py --list
+python demo_m5.py --redact "Email jo@example.com, card 4111 1111 1111 1111"   # no API key needed
+python demo_m5.py --chat --session demo      # quit, then run it again to resume
+python drills.py all                         # ten break-it drills, offline
+```
+
 ## Quick start (Windows PowerShell)
 
 ```powershell
@@ -137,6 +167,9 @@ bank_agents/
   specialists.py    the three specialist agents and SpecialistTeam
   auth.py           sign-in session, authorisation rules, confirmation
   coordinator.py    the coordinator agent (BankAssistant)
+  pii.py            personal-data redaction
+  input_checks.py   boundary checks on the customer's message
+  session_store.py  per-customer conversation memory
   config.py         all limits in one Settings object
   errors.py         specific exception types
   logging_setup.py  logging configuration
@@ -151,11 +184,15 @@ tests/
   test_specialists.py  each specialist sees only its own tools
   test_auth.py      authorisation and confirmation rules
   test_coordinator.py  coordinator routing, refusals, confirmation (real servers, fake model)
+  test_pii.py  test_input_checks.py  test_session_store.py  test_drills.py   (Milestone 5)
   helpers.py        fake client used by the tests
 demo_m1.py          one agent, one mock tool
 demo_m2.py          the agent using the fake bank through MCP
 demo_m3.py          the three specialists, one at a time
 demo_m4.py          the full assistant: coordinator, authorisation, confirmation
+demo_m5.py          redaction, input checks, resumable conversations
+drills.py           break-it drills for practising diagnosis
+docs/casebook.md    diagnosis map and real failure stories
 ```
 
 ## Security notes
@@ -167,4 +204,7 @@ demo_m4.py          the full assistant: coordinator, authorisation, confirmation
   mock. Sign-in is faked, the check runs in the agent process (a real bank backend must
   enforce ownership itself as well), and the terminal prompt stands in for a real
   confirmation flow in an app. Do not point this at real data.
+- Redaction (Milestone 5) is pattern based: it misses names and street addresses. A real system adds a
+  trained detector and a token vault for values a tool genuinely needs. Session files in `.sessions/`
+  are git-ignored and hold redacted text only.
 - Needs Python 3.10 or newer (the MCP SDK requires it).

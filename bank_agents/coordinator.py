@@ -12,13 +12,20 @@ authorisation guard (auth.py), so what the signed-in customer may do is decided 
 the last step before anything runs, whatever any model says.
 """
 
+import logging
+import uuid
 from dataclasses import dataclass, field
 
 from .agent import Agent, AgentResult
 from .auth import Session, guard_tools
 from .config import Settings
+from .input_checks import check_user_message
+from .pii import redact
+from .session_store import SessionStore
 from .specialists import SPECIALISTS, SpecialistTeam
 from .tools import Tool
+
+log = logging.getLogger("bank_agents.coordinator")
 
 COORDINATOR_PROMPT = (
     "You are the front desk of a bank's assistant. All data is fake test data. You do not "
@@ -46,6 +53,7 @@ class AssistantReply:
     run_id: str
     coordinator: AgentResult
     specialists: list = field(default_factory=list)  # AgentResult of each specialist run
+    redactions: dict = field(default_factory=dict)  # kinds and counts removed from the message
 
     @property
     def specialists_used(self) -> list:
@@ -69,9 +77,13 @@ class BankAssistant:
         session: Session,
         settings: Settings | None = None,
         client=None,
+        store: SessionStore | None = None,
+        session_id: str | None = None,
     ):
         self.team = team
         self.session = session
+        self.store = store
+        self.session_id = session_id
         self.settings = settings or team.settings
         self.client = client or team.client
         self._sub_results: list = []
@@ -88,6 +100,7 @@ class BankAssistant:
             tools=tools,
             settings=self.settings,
             client=self.client,
+            redactor=redact,
         )
 
     def _specialist_tool(self, name: str, context: str) -> Tool:
@@ -96,6 +109,7 @@ class BankAssistant:
             client=self.client,
             tool_wrapper=lambda tools: guard_tools(tools, self.session),
             context=f"{context}\n{_SPECIALIST_CONTEXT_EXTRA}",
+            redactor=redact,
         )
 
         def run(question: str) -> str:
@@ -125,11 +139,33 @@ class BankAssistant:
         )
 
     def ask(self, user_message: str, history=None, run_id: str | None = None) -> AssistantReply:
+        """One customer turn: check the input, remove personal data, run, remember.
+
+        Raises InputRejected (before any model call) if the message fails the boundary checks.
+        If a session store and session id were given, the conversation so far is loaded from
+        it and this turn is saved to it (already redacted).
+        """
+        run_id = run_id or uuid.uuid4().hex[:8]
+        cleaned = check_user_message(user_message, self.settings.max_user_message_chars)
+        redacted, counts = redact(cleaned)
+        if counts:
+            found = ",".join(f"{kind}={n}" for kind, n in sorted(counts.items()))
+            log.info("run=%s redacted %s in the customer's message", run_id, found)
+
+        if history is None and self.store is not None and self.session_id:
+            history = self.store.load(self.session.customer_id, self.session_id)
+
         self._sub_results = []
-        result = self.coordinator.run(user_message, history=history, run_id=run_id)
+        result = self.coordinator.run(redacted, history=history, run_id=run_id)
+
+        if self.store is not None and self.session_id:
+            self.store.save_turn(
+                self.session.customer_id, self.session_id, redacted, redact(result.answer)[0]
+            )
         return AssistantReply(
             answer=result.answer,
             run_id=result.run_id,
             coordinator=result,
             specialists=list(self._sub_results),
+            redactions=counts,
         )

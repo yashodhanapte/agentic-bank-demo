@@ -21,6 +21,13 @@ class ModelCallError(AgentError):
     """The call to the model API failed (after the SDK's own retries)."""
 
 
+class InputRejected(AgentError):
+    """The customer's message failed the boundary checks, before any model was called.
+
+    Messages are fixed sentences that never repeat the input.
+    """
+
+
 class ToolServerError(Exception):
     """An MCP server reported an error for a tool call.
 

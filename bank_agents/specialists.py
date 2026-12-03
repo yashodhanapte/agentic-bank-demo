@@ -132,13 +132,16 @@ class SpecialistTeam:
             raise ValueError(f"specialist '{name}' is not running in this team")
         return list(self._tools[name])
 
-    def agent(self, name: str, client=None, tool_wrapper=None, context: str = "") -> Agent:
+    def agent(
+        self, name: str, client=None, tool_wrapper=None, context: str = "", redactor=None
+    ) -> Agent:
         """A fresh Agent for one specialist.
 
         client        overrides the team's client (used in tests)
         tool_wrapper  a function that takes this specialist's tools and returns the tools
                       to use instead (Milestone 4 passes the authorisation guard here)
         context       extra text added to the system prompt (who is signed in)
+        redactor      removes personal data from everything that enters the model's context
         """
         if name not in SPECIALISTS:
             raise ValueError(f"unknown specialist '{name}', choose from {sorted(SPECIALISTS)}")
@@ -153,4 +156,5 @@ class SpecialistTeam:
             tools=tools,
             settings=self.settings,
             client=client or self.client,
+            redactor=redactor,
         )

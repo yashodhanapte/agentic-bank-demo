@@ -1,12 +1,14 @@
 """Offline tests for the Agent. A scripted fake client stands in for the real API,
 so these run in a second, cost nothing and need no API key."""
 
+import logging
 from dataclasses import replace
 
 import pytest
 
 from bank_agents.agent import Agent
 from bank_agents.config import Settings
+from bank_agents.pii import redact
 from bank_agents.errors import (
     ResponseTruncated,
     StepLimitExceeded,
@@ -251,3 +253,51 @@ def test_a_normal_tool_is_still_retried_on_timeout():
     )
     agent.run("go")
     assert len(calls) == FAST.tool_attempts
+
+
+# ---- Milestone 5: redaction and result limits --------------------------------------
+def test_the_users_message_is_redacted_before_the_model_sees_it():
+    client = FakeClient([reply([text("ok")])])
+    agent = Agent("test", "x", [echo_tool()], FAST, client, redactor=redact)
+    agent.run("my card is 4111 1111 1111 1111")
+    sent = client.calls[0]["messages"][0]["content"]
+    assert sent == "my card is [CARD]"
+
+
+def test_tool_results_are_redacted_before_the_model_sees_them():
+    client = FakeClient(
+        [reply([tool_use("t1", "echo", word="abc")], stop="tool_use"), reply([text("ok")])]
+    )
+    tool = echo_tool(lambda word: "contact jo@example.com")
+    agent = Agent("test", "x", [tool], FAST, client, redactor=redact)
+    result = agent.run("go")
+    assert tool_result_of(result)["content"] == "contact [EMAIL]"
+
+
+def test_redaction_is_logged_as_kinds_and_counts_never_values(caplog):
+    client = FakeClient([reply([text("ok")])])
+    agent = Agent("test", "x", [echo_tool()], FAST, client, redactor=redact)
+    with caplog.at_level(logging.INFO, logger="bank_agents.agent"):
+        agent.run("jo@example.com and 4111 1111 1111 1111")
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert "redacted CARD=1,EMAIL=1" in logged
+    assert "example.com" not in logged and "4111" not in logged
+
+
+def test_without_a_redactor_text_passes_unchanged():
+    client = FakeClient([reply([text("ok")])])
+    Agent("test", "x", [echo_tool()], FAST, client).run("jo@example.com")
+    assert client.calls[0]["messages"][0]["content"] == "jo@example.com"
+
+
+def test_an_oversized_tool_result_is_cut_and_the_cut_is_logged(caplog):
+    client = FakeClient(
+        [reply([tool_use("t1", "echo", word="abc")], stop="tool_use"), reply([text("ok")])]
+    )
+    tool = echo_tool(lambda word: "x" * 500)
+    agent = Agent("test", "x", [tool], replace(FAST, max_tool_result_chars=100), client)
+    with caplog.at_level(logging.WARNING, logger="bank_agents.agent"):
+        result = agent.run("go")
+    content = tool_result_of(result)["content"]
+    assert content == "x" * 100 + " [truncated]"
+    assert any("result truncated (500 chars)" in r.getMessage() for r in caplog.records)

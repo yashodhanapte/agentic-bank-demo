@@ -16,6 +16,9 @@ class Settings:
     tool_retry_delay: float = 0.5     # seconds, multiplied by the attempt number
     mcp_call_timeout: float = 10.0    # seconds, per MCP tool call
     mcp_start_timeout: float = 20.0   # seconds, to launch an MCP server and connect
+    max_user_message_chars: int = 1000   # longest customer message we accept
+    max_tool_result_chars: int = 4000    # tool output is cut to this before the model sees it
+    max_history_turns: int = 10          # question-and-answer pairs kept per stored session
 
     @classmethod
     def from_env(cls) -> "Settings":
