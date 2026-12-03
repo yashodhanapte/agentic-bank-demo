@@ -29,6 +29,14 @@ class ToolServerError(Exception):
     """
 
 
+class ToolDenied(Exception):
+    """Our own authorisation or confirmation rules refused a tool call.
+
+    Messages must be safe to show to the model: fixed sentences, never input values. The
+    call is not retried, and the tool behind it is never reached.
+    """
+
+
 class ToolInputError(ValueError):
     """The model sent tool input that failed validation.
 

@@ -25,6 +25,9 @@ class Tool:
     description: str
     input_schema: dict
     func: Callable[..., Any]
+    # False for tools that must not be repeated automatically (anything that changes state):
+    # after a timeout we cannot know whether the first attempt already went through.
+    retry: bool = True
 
     def to_api(self) -> dict:
         """The description we send to the model. It contains no code."""
