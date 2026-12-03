@@ -11,6 +11,7 @@ from bank_agents.errors import (
     ResponseTruncated,
     StepLimitExceeded,
     TokenBudgetExceeded,
+    ToolDenied,
 )
 from bank_agents.tools import Tool
 from helpers import FakeClient, reply, text, tool_use
@@ -198,3 +199,55 @@ def test_history_is_carried_into_the_next_run():
     agent.run("second", history=history)
     sent = client.calls[0]["messages"]
     assert [m["content"] for m in sent[:2]] == ["first", "ok"]
+
+
+# ---- Milestone 4: refusals and retries ---------------------------------------------
+def test_a_denied_tool_gives_the_model_a_clear_refusal_and_is_not_retried():
+    calls = []
+
+    def refuse(word):
+        calls.append(word)
+        raise ToolDenied("that account is not available to this customer")
+
+    agent, _ = make_agent(
+        [reply([tool_use("t1", "echo", word="abc")], stop="tool_use"), reply([text("no")])],
+        tool=echo_tool(refuse),
+    )
+    result = agent.run("go")
+    content = tool_result_of(result)
+    assert content["is_error"] is True
+    assert content["content"] == "Not permitted: that account is not available to this customer"
+    assert calls == ["abc"]  # tried once, never repeated
+
+
+def test_a_tool_marked_retry_false_runs_once_even_if_it_times_out():
+    calls = []
+
+    def flaky(word):
+        calls.append(word)
+        raise TimeoutError
+
+    tool = echo_tool(flaky)
+    tool = Tool(tool.name, tool.description, tool.input_schema, tool.func, retry=False)
+    agent, _ = make_agent(
+        [reply([tool_use("t1", "echo", word="abc")], stop="tool_use"), reply([text("sorry")])],
+        tool=tool,
+    )
+    result = agent.run("go")
+    assert len(calls) == 1
+    assert tool_result_of(result)["is_error"] is True
+
+
+def test_a_normal_tool_is_still_retried_on_timeout():
+    calls = []
+
+    def flaky(word):
+        calls.append(word)
+        raise TimeoutError
+
+    agent, _ = make_agent(
+        [reply([tool_use("t1", "echo", word="abc")], stop="tool_use"), reply([text("sorry")])],
+        tool=echo_tool(flaky),
+    )
+    agent.run("go")
+    assert len(calls) == FAST.tool_attempts

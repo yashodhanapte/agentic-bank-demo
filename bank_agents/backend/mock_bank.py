@@ -62,6 +62,11 @@ _CUSTOMERS = {"CUST001", "CUST002"}
 _KYC_DOCUMENTS = {"passport", "drivers_license", "utility_bill"}
 
 
+def accounts_for_customer(customer_id: str) -> list:
+    """Account IDs owned by a customer. Used by the mocked sign-in (see auth.py)."""
+    return sorted(a.account_id for a in _ACCOUNTS if a.customer_id == customer_id)
+
+
 def _money(value: Decimal) -> str:
     return f"{value:.2f}"
 

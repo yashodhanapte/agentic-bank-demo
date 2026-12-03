@@ -13,7 +13,7 @@ evals and tests from the first commit.
 | 1 | Reusable `Agent` class with guardrails, offline tests | done |
 | 2 | Fake bank backend and three MCP servers | done |
 | 3 | Three specialist agents (Accounts, Transactions, Service) | done |
-| 4 | Coordinator agent and authorisation | planned |
+| 4 | Coordinator agent, authorisation and confirmation | done |
 | 5 | PII redaction, session store, boundary checks | planned |
 | 6 | Trace IDs across agents | planned |
 | 7 | Eval suite, CLI demo | planned |
@@ -77,6 +77,41 @@ python demo_m3.py accounts "Order a 25 leaf chequebook for ACC1001"   # wrong do
 
 You still choose the specialist yourself. Milestone 4 adds a coordinator that routes.
 
+## Milestone 4: the coordinator, authorisation and confirmation
+
+```
+customer -> coordinator -> ask_accounts_agent      -> accounts-agent      -> [guard] -> accounts server
+                        -> ask_transactions_agent  -> transactions-agent  -> [guard] -> transactions server
+                        -> ask_service_agent       -> service-agent       -> [guard] -> service server
+```
+
+- **`coordinator.py`**: `BankAssistant` is an ordinary `Agent` whose three tools are the
+  specialists ("agents as tools"). It never sees the MCP tools. Each specialist run is a full
+  agent loop with its own limits; `AssistantReply` adds up the tokens of every model call.
+- **`auth.py`**: `Session` says who is signed in (mocked sign-in), what they own, and how to
+  ask them to confirm. `guard_tools` wraps every specialist tool so `authorise` runs first, on
+  the exact inputs that would be executed. Rules per tool: the account must be the
+  customer's own, the customer must be the signed-in one, state-changing tools need the
+  customer's confirmation, and a tool with no rule is refused (fail closed).
+- **Refusals are fixed sentences** that never repeat the input. An account that does not exist
+  and an account that belongs to someone else get the same answer, so the answers cannot be
+  used to discover account numbers.
+- **Confirmation comes from the customer, through code.** The prompt is shown by the program
+  (`confirm_in_terminal` in the demo), not by a model, so no model can approve a change. With no
+  confirmation channel, changes are refused.
+- **State-changing tools are never retried automatically** (`Tool.retry = False`): after a
+  timeout there is no way to know whether the first attempt went through.
+- The model is told who is signed in (so it can route "my chequing account"), but that is only
+  a convenience. The code check is what protects the data.
+
+```powershell
+python demo_m4.py --list                                         # no API key needed
+python demo_m4.py "What is the balance of my chequing account ACC1001?"
+python demo_m4.py "Order a 50 leaf chequebook for ACC1001"       # asks you to confirm
+python demo_m4.py --as CUST002 "What is the balance of ACC1001?" # not permitted
+python demo_m4.py --chat                                         # a conversation
+```
+
 ## Quick start (Windows PowerShell)
 
 ```powershell
@@ -100,6 +135,8 @@ bank_agents/
   tools.py          Tool definition and input validation
   mcp_client.py     bridge from async MCP servers into the sync Agent
   specialists.py    the three specialist agents and SpecialistTeam
+  auth.py           sign-in session, authorisation rules, confirmation
+  coordinator.py    the coordinator agent (BankAssistant)
   config.py         all limits in one Settings object
   errors.py         specific exception types
   logging_setup.py  logging configuration
@@ -112,10 +149,13 @@ tests/
   test_mock_bank.py backend logic
   test_mcp.py       real MCP server subprocesses, fake model
   test_specialists.py  each specialist sees only its own tools
+  test_auth.py      authorisation and confirmation rules
+  test_coordinator.py  coordinator routing, refusals, confirmation (real servers, fake model)
   helpers.py        fake client used by the tests
 demo_m1.py          one agent, one mock tool
 demo_m2.py          the agent using the fake bank through MCP
 demo_m3.py          the three specialists, one at a time
+demo_m4.py          the full assistant: coordinator, authorisation, confirmation
 ```
 
 ## Security notes
@@ -123,6 +163,8 @@ demo_m3.py          the three specialists, one at a time
 - The API key lives in `.env`, which is git-ignored. Never commit it. If a key is ever
   committed, treat it as leaked and revoke it, even after deleting the file.
 - Tool inputs are untrusted model output and are validated before anything runs.
-- There is no authorisation yet, so any account ID can be read and the service tools change
-  state without confirmation. Milestone 4 adds both. Do not point this at real data.
+- Authorisation and confirmation are enforced in code (Milestone 4), but this is still a
+  mock. Sign-in is faked, the check runs in the agent process (a real bank backend must
+  enforce ownership itself as well), and the terminal prompt stands in for a real
+  confirmation flow in an app. Do not point this at real data.
 - Needs Python 3.10 or newer (the MCP SDK requires it).

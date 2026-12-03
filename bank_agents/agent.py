@@ -17,6 +17,7 @@ from .errors import (
     ResponseTruncated,
     StepLimitExceeded,
     TokenBudgetExceeded,
+    ToolDenied,
     ToolInputError,
 )
 from .tools import Tool
@@ -33,6 +34,7 @@ class AgentResult:
     output_tokens: int
     run_id: str
     messages: list  # the full conversation, so a session store can save it later
+    agent: str = ""  # which agent produced this result
 
 
 class Agent:
@@ -91,6 +93,7 @@ class Agent:
             output_tokens=tokens_out,
             run_id=run_id,
             messages=messages,
+            agent=self.name,
         )
 
     # --------------------------------------------------------------- model calls
@@ -131,6 +134,13 @@ class Agent:
                 # Safe by construction: these messages never contain the input values.
                 # Telling the model what was wrong lets it correct itself.
                 content, is_error = f"Invalid input: {e}", True
+            except ToolDenied as e:
+                # Our own rules said no. The message is a fixed safe sentence, so the model
+                # can explain it to the customer. Nothing was executed.
+                log.warning(
+                    "run=%s agent=%s tool=%s denied: %s", run_id, self.name, block.name, e
+                )
+                content, is_error = f"Not permitted: {e}", True
             except Exception as e:
                 # Anything else may leak paths or secrets, so the model gets a generic text.
                 log.error(
@@ -155,14 +165,15 @@ class Agent:
     def _execute_with_retry(self, tool, raw_inputs, run_id):
         s = self.settings
         clean = tool.validate(raw_inputs)  # bad input is never retried
-        for attempt in range(1, s.tool_attempts + 1):
+        attempts = s.tool_attempts if tool.retry else 1  # state-changing tools run once
+        for attempt in range(1, attempts + 1):
             try:
                 return str(tool.func(**clean))
             except (ConnectionError, TimeoutError):
                 log.warning(
                     "run=%s agent=%s tool=%s attempt %d/%d failed",
-                    run_id, self.name, tool.name, attempt, s.tool_attempts,
+                    run_id, self.name, tool.name, attempt, attempts,
                 )
-                if attempt == s.tool_attempts:
+                if attempt == attempts:
                     raise
                 time.sleep(s.tool_retry_delay * attempt)
