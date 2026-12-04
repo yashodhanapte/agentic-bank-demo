@@ -13,7 +13,6 @@ the last step before anything runs, whatever any model says.
 """
 
 import logging
-import uuid
 from dataclasses import dataclass, field
 
 from .agent import Agent, AgentResult
@@ -24,6 +23,7 @@ from .pii import redact
 from .session_store import SessionStore
 from .specialists import SPECIALISTS, SpecialistTeam
 from .tools import Tool
+from .tracing import new_trace_id, trace_scope
 
 log = logging.getLogger("bank_agents.coordinator")
 
@@ -54,6 +54,7 @@ class AssistantReply:
     coordinator: AgentResult
     specialists: list = field(default_factory=list)  # AgentResult of each specialist run
     redactions: dict = field(default_factory=dict)  # kinds and counts removed from the message
+    trace_id: str = ""  # one id for everything that happened because of this message
 
     @property
     def specialists_used(self) -> list:
@@ -115,6 +116,7 @@ class BankAssistant:
         def run(question: str) -> str:
             result = agent.run(question)
             self._sub_results.append(result)
+            log.info("delegated to %s (run=%s)", agent.name, result.run_id)
             return result.answer
 
         return Tool(
@@ -145,7 +147,12 @@ class BankAssistant:
         If a session store and session id were given, the conversation so far is loaded from
         it and this turn is saved to it (already redacted).
         """
-        run_id = run_id or uuid.uuid4().hex[:8]
+        trace_id = run_id or new_trace_id()
+        with trace_scope(trace_id):
+            return self._ask(user_message, history, trace_id)
+
+    def _ask(self, user_message, history, trace_id) -> AssistantReply:
+        run_id = trace_id  # the coordinator's run id is the trace id
         cleaned = check_user_message(user_message, self.settings.max_user_message_chars)
         redacted, counts = redact(cleaned)
         if counts:
@@ -168,4 +175,5 @@ class BankAssistant:
             coordinator=result,
             specialists=list(self._sub_results),
             redactions=counts,
+            trace_id=trace_id,
         )

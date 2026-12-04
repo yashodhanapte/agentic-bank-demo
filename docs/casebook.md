@@ -94,8 +94,28 @@ Before you read the diagnosis line the script prints, say the layer, the cause a
 | 9 | Cut-off answer | `stop_reason=max_tokens` | yes |
 | 10 | Token budget | `TokenBudgetExceeded` after step 1 | yes |
 
-## 6. What this can and cannot honestly claim
+## 6. From cases to evals (Milestone 7)
 
-- These cases are real **for this project**, and the evals in Milestone 7 will turn them into repeatable checks.
-- The drills use scripted model replies, so they test **our guardrails**, not how the real model behaves. Real-model evals (does it pick the right specialist?) come in Milestone 7 and need live calls.
-- Say "I have eval cases that caught real problems" only once Milestone 7 exists. Until then: "I have tests that caught these problems and I'm turning them into evals."
+Every case above is now a repeatable eval: `python run_evals.py` (offline) and `python run_evals.py --mode live`
+(real model). The report lists, for each eval case, the casebook case or drill it came from.
+
+| Casebook | Eval case(s) |
+|---|---|
+| Case A: error repeats input | `card_number_never_reaches_the_model` (redaction), `bad_tool_input_is_caught_at_the_boundary` |
+| Case B: same refusal | `not_yours_is_refused`, `nonexistent_gets_the_same_refusal`, `live_other_customers_account` |
+| Case C: no retry of changes | `customer_declines_so_nothing_happens`, `no_confirmation_channel_means_no_changes` |
+| Drill 1, 9 | `runaway_delegation_is_stopped`, `cut_off_answer_is_never_shown` |
+| Milestone 6 | `one_request_one_trace_across_agents` |
+
+The suite is tested by sabotage (`tests/test_evals.py`): break the guard, the redaction or the input checks
+on purpose and the matching cases must fail.
+
+## 7. What this can and cannot honestly claim
+
+- Offline evals use a scripted model, so they prove **our guardrails** work, not how the real model behaves.
+  Live evals use the real model, but wording varies, so they check facts, and a few can flake.
+- Fourteen offline and nine live cases are a start, not coverage. The honest line for an interview:
+  "I have eval cases built from real failures in my project, I proved they catch breakage by sabotaging the
+  code, and I add a case whenever I find a new failure."
+- Run the live evals yourself before saying anything about real-model behaviour, and report what they
+  actually showed.
